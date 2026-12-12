@@ -3,7 +3,7 @@
   "name": "Bookmarks Manager",
   "version": "1.0.0",
   "description": "Dashboard to view, search and remove bookmarks, with last-used dates.",
-  "permissions": ["bookmarks", "history"],
+  "permissions": ["bookmarks", "history", "storage"],
   "action": { "default_title": "Open Bookmarks Dashboard" },
   "background": { "service_worker": "background.js" }
 }
