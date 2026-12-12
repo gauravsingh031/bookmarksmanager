@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Bookmarks Manager",
-  "version": "1.0.0",
-  "description": "Dashboard to view, search and remove bookmarks, with last-used dates.",
+  "version": "1.1.0",
+  "description": "Dashboard to view, group, clean up and remove bookmarks, with last-used dates, dead-link checks and stats.",
   "permissions": ["bookmarks", "history", "storage"],
+  "host_permissions": ["<all_urls>"],
   "action": { "default_title": "Open Bookmarks Dashboard" },
   "background": { "service_worker": "background.js" }
 }
