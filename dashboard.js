@@ -3,6 +3,10 @@ let all = [];
 let sortKey = "lastUsed";
 let sortDir = 1; // 1 = asc, -1 = desc
 const selected = new Set();
+let overrides = {}; // bookmark id -> category chosen by the user
+const NEW_CAT = "__new__", RESET = "__reset__";
+let linkStatus = {}; // bookmark id -> result of the last link check
+const visitCache = new Map(); // url -> { last, count }; history does not change on bookmark edits
 const expanded = new Set(); // category names the user has opened; groups start collapsed
 
 // Website category by domain. First match wins; anything unmatched is "Other".
@@ -61,9 +65,12 @@ function flatten(nodes, path = [], out = []) {
         title: n.title || n.url,
         url: n.url,
         folder: path.join(" / "),
+        autoCategory: categorize(n.url),
         category: categorize(n.url),
         dateAdded: n.dateAdded || 0,
         lastUsed: null,
+        visits: 0,
+        link: null,
         dupCount: 1,
       });
     } else if (n.children) {
@@ -84,20 +91,38 @@ function markDuplicates() {
 
 // Chrome has no "last opened" field for bookmarks; the most recent history visit
 // of the bookmarked URL is the closest equivalent.
-async function lastVisit(url) {
+async function visitInfo(url) {
+  if (visitCache.has(url)) return visitCache.get(url);
+  let info = { last: null, count: 0 };
   try {
     const visits = await chrome.history.getVisits({ url });
-    return visits.reduce((m, v) => Math.max(m, v.visitTime), 0) || null;
-  } catch {
-    return null;
-  }
+    info = { last: visits.reduce((m, v) => Math.max(m, v.visitTime), 0) || null, count: visits.length };
+  } catch {}
+  visitCache.set(url, info);
+  return info;
 }
 
+let loadSeq = 0;
 async function load() {
+  const seq = ++loadSeq;
   const tree = await chrome.bookmarks.getTree();
-  all = flatten(tree);
+  const items = flatten(tree);
+  const store = await chrome.storage.local.get(["overrides", "linkStatus"]);
+  overrides = store.overrides || {};
+  linkStatus = store.linkStatus || {};
+  for (const b of items) {
+    if (overrides[b.id]) b.category = overrides[b.id];
+    const ls = linkStatus[b.id];
+    if (ls && ls.url === b.url) b.link = ls;
+  }
+  await Promise.all(items.map(async (b) => {
+    const v = await visitInfo(b.url);
+    b.lastUsed = v.last;
+    b.visits = v.count;
+  }));
+  if (seq !== loadSeq) return; // a newer load superseded this one
+  all = items;
   markDuplicates();
-  await Promise.all(all.map(async (b) => { b.lastUsed = await lastVisit(b.url); }));
   selected.clear();
   render();
 }
@@ -131,6 +156,46 @@ function visible() {
   return list;
 }
 
+function allCategories() {
+  const set = new Set([...CATEGORIES.map((c) => c[0]), "Browser & Local", "Other"]);
+  for (const b of all) set.add(b.category);
+  return [...set].sort((a, b) => (a === "Other") - (b === "Other") || a.localeCompare(b));
+}
+
+// Fill a <select> with every category plus "new" / "reset" actions.
+function fillCategorySelect(sel, current, placeholder) {
+  sel.textContent = "";
+  if (placeholder) sel.append(new Option(placeholder, ""));
+  for (const c of allCategories()) {
+    const o = new Option(c, c);
+    if (c === current) o.selected = true;
+    sel.append(o);
+  }
+  sel.append(new Option("＋ New category…", NEW_CAT));
+  sel.append(new Option("↺ Reset to automatic", RESET));
+}
+
+// Move bookmarks to a category (or back to automatic) and persist the choice.
+async function moveTo(items, choice) {
+  let cat = choice;
+  if (choice === NEW_CAT) {
+    cat = (prompt("New category name:") || "").trim();
+    if (!cat) return render();
+  }
+  for (const b of items) {
+    if (choice === RESET || cat === b.autoCategory) {
+      delete overrides[b.id];
+      b.category = b.autoCategory;
+    } else {
+      overrides[b.id] = cat;
+      b.category = cat;
+    }
+  }
+  await chrome.storage.local.set({ overrides });
+  if (cat && choice !== RESET) expanded.add(cat);
+  render();
+}
+
 function buildRow(b) {
   const tr = document.createElement("tr");
   if (b.dupCount > 1) tr.classList.add("dup");
@@ -151,6 +216,13 @@ function buildRow(b) {
     badge.textContent = `Duplicate ×${b.dupCount}`;
     titleTd.append(badge);
   }
+  if (b.link && b.link.s !== "ok") {
+    const lb = document.createElement("span");
+    lb.className = `badge ${b.link.s}`;
+    lb.textContent = { broken: `Broken (${b.link.code})`, redirect: "Redirects", unreachable: "Unreachable" }[b.link.s] || b.link.s;
+    if (b.link.to) lb.title = `Now redirects to ${b.link.to}`;
+    titleTd.append(lb);
+  }
 
   const urlTd = document.createElement("td");
   urlTd.className = "url";
@@ -159,7 +231,12 @@ function buildRow(b) {
   urlTd.append(a);
 
   const catTd = document.createElement("td");
-  catTd.textContent = b.category;
+  const catSel = document.createElement("select");
+  catSel.title = overrides[b.id] ? "Moved manually" : "Automatic category";
+  fillCategorySelect(catSel, b.category);
+  if (overrides[b.id]) catSel.classList.add("manual");
+  catSel.onchange = () => moveTo([b], catSel.value);
+  catTd.append(catSel);
 
   const folderTd = document.createElement("td");
   folderTd.textContent = b.folder;
@@ -241,13 +318,23 @@ function render() {
     `${list.length} of ${all.length} bookmarks shown · ${dupBookmarks} duplicates · ${unused} with no visit in history`;
   $("selectAll").checked = list.length > 0 && list.every((b) => selected.has(b.id));
   updateBulk();
+  if (typeof renderExtra === "function") renderExtra();
 }
 
 function updateBulk() {
   const btn = $("deleteSelected");
   btn.disabled = selected.size === 0;
   btn.textContent = `Delete selected (${selected.size})`;
+  const mv = $("moveSelected");
+  mv.disabled = selected.size === 0;
+  fillCategorySelect(mv, null, `Move selected (${selected.size}) to…`);
 }
+
+$("moveSelected").addEventListener("change", (e) => {
+  const v = e.target.value;
+  if (v && selected.size) moveTo(all.filter((b) => selected.has(b.id)), v);
+  else render();
+});
 
 $("search").addEventListener("input", render);
 $("groupBy").addEventListener("change", render);
@@ -277,7 +364,12 @@ document.querySelectorAll("th[data-sort]").forEach((th) => {
 });
 
 // Keep in sync if bookmarks change elsewhere.
+// Debounced: a bulk delete fires one event per bookmark.
+let reloadTimer;
 ["onCreated", "onRemoved", "onChanged", "onMoved"].forEach((ev) =>
-  chrome.bookmarks[ev].addListener(() => load()));
+  chrome.bookmarks[ev].addListener(() => {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(load, 300);
+  }));
 
 load();
