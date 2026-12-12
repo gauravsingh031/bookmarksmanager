@@ -3,6 +3,7 @@ let all = [];
 let sortKey = "lastUsed";
 let sortDir = 1; // 1 = asc, -1 = desc
 const selected = new Set();
+const expanded = new Set(); // category names the user has opened; groups start collapsed
 
 // Website category by domain. First match wins; anything unmatched is "Other".
 const CATEGORIES = [
@@ -194,13 +195,17 @@ function buildRow(b) {
   return tr;
 }
 
-function groupHeader(name, items) {
+function groupHeader(name, items, open) {
   const tr = document.createElement("tr");
   tr.className = "group";
+  tr.onclick = () => {
+    expanded.has(name) ? expanded.delete(name) : expanded.add(name);
+    render();
+  };
   const td = document.createElement("td");
   td.colSpan = 8;
   const dups = items.filter((b) => b.dupCount > 1).length;
-  td.textContent = `${name} (${items.length})` + (dups ? ` · ${dups} duplicate${dups > 1 ? "s" : ""}` : "");
+  td.textContent = `${open ? "▼" : "▶"} ${name} (${items.length})` + (dups ? ` · ${dups} duplicate${dups > 1 ? "s" : ""}` : "");
   tr.append(td);
   return tr;
 }
@@ -218,9 +223,12 @@ function render() {
     }
     const names = [...groups.keys()].sort((a, b) =>
       (a === "Other") - (b === "Other") || a.localeCompare(b));
+    // While searching, open every matching group so results are visible.
+    const searching = $("search").value.trim() !== "";
     for (const name of names) {
-      rows.append(groupHeader(name, groups.get(name)));
-      for (const b of groups.get(name)) rows.append(buildRow(b));
+      const open = searching || expanded.has(name);
+      rows.append(groupHeader(name, groups.get(name), open));
+      if (open) for (const b of groups.get(name)) rows.append(buildRow(b));
     }
   } else {
     for (const b of list) rows.append(buildRow(b));

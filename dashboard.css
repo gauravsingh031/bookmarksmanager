@@ -25,3 +25,4 @@ tr.group td { background: #eaeef2; font-weight: 600; padding: 6px 12px; }
 tr.dup td { background: #fff8c5; }
 tr.dup:hover td { background: #fff1a8; }
 .badge { margin-left: 8px; padding: 1px 7px; border-radius: 10px; background: #bf8700; color: #fff; font-size: 11px; font-weight: 600; white-space: nowrap; }
+tr.group { cursor: pointer; } tr.group:hover td { background: #dde3ea; }
