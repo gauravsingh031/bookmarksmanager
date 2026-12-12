@@ -4,6 +4,53 @@ let sortKey = "lastUsed";
 let sortDir = 1; // 1 = asc, -1 = desc
 const selected = new Set();
 
+// Website category by domain. First match wins; anything unmatched is "Other".
+const CATEGORIES = [
+  ["Development", ["github.com", "gitlab.com", "bitbucket.org", "stackoverflow.com", "stackexchange.com", "npmjs.com", "pypi.org", "dev.to", "codepen.io", "jsfiddle.net", "developer.mozilla.org", "learn.microsoft.com", "docs.", "azure.com", "dev.azure.com", "atlassian.net", "atlassian.com", "jira", "localhost", "w3schools.com", "geeksforgeeks.org", "postman.com", "docker.com", "kubernetes.io", "aws.amazon.com", "cloud.google.com", "vercel.com", "netlify.com", "medium.com"]],
+  ["Social", ["facebook.com", "instagram.com", "twitter.com", "x.com", "linkedin.com", "reddit.com", "pinterest.com", "tumblr.com", "discord.com", "threads.net", "mastodon", "quora.com"]],
+  ["Video & Music", ["youtube.com", "youtu.be", "netflix.com", "twitch.tv", "vimeo.com", "spotify.com", "soundcloud.com", "primevideo.com", "hotstar.com", "disneyplus.com", "hulu.com"]],
+  ["Shopping", ["amazon.", "ebay.", "flipkart.com", "etsy.com", "walmart.com", "aliexpress.com", "myntra.com", "target.com", "bestbuy.com", "shopify.com"]],
+  ["News & Reading", ["news", "bbc.", "cnn.com", "nytimes.com", "theguardian.com", "reuters.com", "bloomberg.com", "techcrunch.com", "theverge.com", "wired.com", "hackernews", "ycombinator.com", "substack.com", "washingtonpost.com", "timesofindia", "ndtv.com"]],
+  ["Reference & Learning", ["wikipedia.org", "coursera.org", "udemy.com", "edx.org", "khanacademy.org", "wolframalpha.com", "britannica.com", "archive.org", "arxiv.org", "scholar.google"]],
+  ["Productivity & Work", ["docs.google.com", "drive.google.com", "mail.google.com", "calendar.google.com", "outlook.", "office.com", "microsoft.com", "sharepoint.com", "notion.so", "slack.com", "trello.com", "asana.com", "zoom.us", "teams.microsoft.com", "dropbox.com", "onedrive", "ivanti.com", "figma.com", "canva.com"]],
+  ["Finance", ["paypal.com", "bank", "chase.com", "stripe.com", "coinbase.com", "binance.com", "zerodha.com", "moneycontrol.com", "investing.com", "finance.yahoo.com", "tradingview.com"]],
+  ["Travel & Maps", ["booking.com", "airbnb.", "expedia.", "tripadvisor.", "maps.google.com", "makemytrip.com", "goibibo.com", "skyscanner.", "uber.com", "irctc.co.in"]],
+  ["Search & AI", ["google.com", "bing.com", "duckduckgo.com", "yahoo.com", "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "perplexity.ai", "gemini.google.com"]],
+];
+
+function categorize(url) {
+  let u;
+  try { u = new URL(url); } catch { return "Other"; }
+  if (!/^https?:$/.test(u.protocol)) return "Browser & Local";
+  const host = u.hostname.toLowerCase().replace(/^www\./, "");
+  // "example.com" matches the domain and subdomains; "amazon." (trailing dot)
+  // matches any TLD / subdomain label; a bare word ("news") matches anywhere in the host.
+  const matches = (k) =>
+    k.endsWith(".") ? (host.startsWith(k) || host.includes("." + k))
+    : k.includes(".") ? (host === k || host.endsWith("." + k))
+    : host.includes(k);
+  for (const [name, keys] of CATEGORIES) {
+    if (keys.some(matches)) return name;
+  }
+  return "Other";
+}
+
+// Two bookmarks are duplicates if they point at the same page after ignoring
+// www, #fragment, trailing slash, scheme and tracking params.
+function dupKey(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    for (const p of [...u.searchParams.keys()]) {
+      if (/^(utm_|fbclid$|gclid$)/i.test(p)) u.searchParams.delete(p);
+    }
+    const path = u.pathname.replace(/\/+$/, "");
+    return `${host}${u.port ? ":" + u.port : ""}${path}${u.search}`;
+  } catch {
+    return url;
+  }
+}
+
 // Walk the bookmark tree, collecting leaf bookmarks with their folder path.
 function flatten(nodes, path = [], out = []) {
   for (const n of nodes) {
@@ -13,14 +60,25 @@ function flatten(nodes, path = [], out = []) {
         title: n.title || n.url,
         url: n.url,
         folder: path.join(" / "),
+        category: categorize(n.url),
         dateAdded: n.dateAdded || 0,
         lastUsed: null,
+        dupCount: 1,
       });
     } else if (n.children) {
       flatten(n.children, n.title ? [...path, n.title] : path, out);
     }
   }
   return out;
+}
+
+function markDuplicates() {
+  const counts = new Map();
+  for (const b of all) {
+    b.key = dupKey(b.url);
+    counts.set(b.key, (counts.get(b.key) || 0) + 1);
+  }
+  for (const b of all) b.dupCount = counts.get(b.key);
 }
 
 // Chrome has no "last opened" field for bookmarks; the most recent history visit
@@ -37,6 +95,7 @@ async function lastVisit(url) {
 async function load() {
   const tree = await chrome.bookmarks.getTree();
   all = flatten(tree);
+  markDuplicates();
   await Promise.all(all.map(async (b) => { b.lastUsed = await lastVisit(b.url); }));
   selected.clear();
   render();
@@ -55,78 +114,123 @@ function relative(ts) {
 
 function visible() {
   const q = $("search").value.trim().toLowerCase();
+  const dupOnly = $("dupOnly").checked;
   const list = all.filter((b) =>
-    !q || [b.title, b.url, b.folder].some((s) => s.toLowerCase().includes(q)));
+    (!dupOnly || b.dupCount > 1) &&
+    (!q || [b.title, b.url, b.folder, b.category].some((s) => s.toLowerCase().includes(q))));
   list.sort((a, b) => {
     let x = a[sortKey], y = b[sortKey];
     if (typeof x === "string") { x = x.toLowerCase(); y = y.toLowerCase(); }
     // Never-used (null) always sorts as oldest.
     x ??= 0; y ??= 0;
-    return (x > y ? 1 : x < y ? -1 : 0) * sortDir;
+    const c = (x > y ? 1 : x < y ? -1 : 0) * sortDir;
+    // Keep duplicates of the same page next to each other on ties.
+    return c || (a.key > b.key ? 1 : a.key < b.key ? -1 : 0);
   });
   return list;
+}
+
+function buildRow(b) {
+  const tr = document.createElement("tr");
+  if (b.dupCount > 1) tr.classList.add("dup");
+
+  const cbTd = document.createElement("td");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = selected.has(b.id);
+  cb.onchange = () => { cb.checked ? selected.add(b.id) : selected.delete(b.id); updateBulk(); };
+  cbTd.append(cb);
+
+  const titleTd = document.createElement("td");
+  titleTd.className = "title";
+  titleTd.textContent = b.title;
+  if (b.dupCount > 1) {
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = `Duplicate ×${b.dupCount}`;
+    titleTd.append(badge);
+  }
+
+  const urlTd = document.createElement("td");
+  urlTd.className = "url";
+  const a = document.createElement("a");
+  a.href = b.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = b.url; a.title = b.url;
+  urlTd.append(a);
+
+  const catTd = document.createElement("td");
+  catTd.textContent = b.category;
+
+  const folderTd = document.createElement("td");
+  folderTd.textContent = b.folder;
+
+  const addedTd = document.createElement("td");
+  addedTd.className = "date";
+  addedTd.textContent = fmt(b.dateAdded) || "—";
+
+  const usedTd = document.createElement("td");
+  usedTd.className = "date";
+  if (b.lastUsed) {
+    usedTd.textContent = `${fmt(b.lastUsed)} (${relative(b.lastUsed)})`;
+  } else {
+    usedTd.textContent = "No visit in history";
+    usedTd.classList.add("never");
+  }
+
+  const actTd = document.createElement("td");
+  const del = document.createElement("button");
+  del.className = "danger";
+  del.textContent = "Remove";
+  del.onclick = async () => {
+    if (!confirm(`Remove bookmark "${b.title}"?`)) return;
+    await chrome.bookmarks.remove(b.id);
+    all = all.filter((x) => x.id !== b.id);
+    markDuplicates();
+    selected.delete(b.id);
+    render();
+  };
+  actTd.append(del);
+
+  tr.append(cbTd, titleTd, urlTd, catTd, folderTd, addedTd, usedTd, actTd);
+  return tr;
+}
+
+function groupHeader(name, items) {
+  const tr = document.createElement("tr");
+  tr.className = "group";
+  const td = document.createElement("td");
+  td.colSpan = 8;
+  const dups = items.filter((b) => b.dupCount > 1).length;
+  td.textContent = `${name} (${items.length})` + (dups ? ` · ${dups} duplicate${dups > 1 ? "s" : ""}` : "");
+  tr.append(td);
+  return tr;
 }
 
 function render() {
   const list = visible();
   const rows = $("rows");
   rows.textContent = "";
-  for (const b of list) {
-    const tr = document.createElement("tr");
 
-    const cbTd = document.createElement("td");
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = selected.has(b.id);
-    cb.onchange = () => { cb.checked ? selected.add(b.id) : selected.delete(b.id); updateBulk(); };
-    cbTd.append(cb);
-
-    const titleTd = document.createElement("td");
-    titleTd.className = "title";
-    titleTd.textContent = b.title;
-
-    const urlTd = document.createElement("td");
-    urlTd.className = "url";
-    const a = document.createElement("a");
-    a.href = b.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = b.url; a.title = b.url;
-    urlTd.append(a);
-
-    const folderTd = document.createElement("td");
-    folderTd.textContent = b.folder;
-
-    const addedTd = document.createElement("td");
-    addedTd.className = "date";
-    addedTd.textContent = fmt(b.dateAdded) || "—";
-
-    const usedTd = document.createElement("td");
-    usedTd.className = "date";
-    if (b.lastUsed) {
-      usedTd.textContent = `${fmt(b.lastUsed)} (${relative(b.lastUsed)})`;
-    } else {
-      usedTd.textContent = "No visit in history";
-      usedTd.classList.add("never");
+  if ($("groupBy").checked) {
+    const groups = new Map();
+    for (const b of list) {
+      if (!groups.has(b.category)) groups.set(b.category, []);
+      groups.get(b.category).push(b);
     }
-
-    const actTd = document.createElement("td");
-    const del = document.createElement("button");
-    del.className = "danger";
-    del.textContent = "Remove";
-    del.onclick = async () => {
-      if (!confirm(`Remove bookmark "${b.title}"?`)) return;
-      await chrome.bookmarks.remove(b.id);
-      all = all.filter((x) => x.id !== b.id);
-      selected.delete(b.id);
-      render();
-    };
-    actTd.append(del);
-
-    tr.append(cbTd, titleTd, urlTd, folderTd, addedTd, usedTd, actTd);
-    rows.append(tr);
+    const names = [...groups.keys()].sort((a, b) =>
+      (a === "Other") - (b === "Other") || a.localeCompare(b));
+    for (const name of names) {
+      rows.append(groupHeader(name, groups.get(name)));
+      for (const b of groups.get(name)) rows.append(buildRow(b));
+    }
+  } else {
+    for (const b of list) rows.append(buildRow(b));
   }
+
   $("empty").hidden = list.length > 0;
   const unused = all.filter((b) => !b.lastUsed).length;
+  const dupBookmarks = all.filter((b) => b.dupCount > 1).length;
   $("summary").textContent =
-    `${list.length} of ${all.length} bookmarks shown · ${unused} with no visit in history`;
+    `${list.length} of ${all.length} bookmarks shown · ${dupBookmarks} duplicates · ${unused} with no visit in history`;
   $("selectAll").checked = list.length > 0 && list.every((b) => selected.has(b.id));
   updateBulk();
 }
@@ -138,6 +242,8 @@ function updateBulk() {
 }
 
 $("search").addEventListener("input", render);
+$("groupBy").addEventListener("change", render);
+$("dupOnly").addEventListener("change", render);
 
 $("selectAll").addEventListener("change", (e) => {
   for (const b of visible()) e.target.checked ? selected.add(b.id) : selected.delete(b.id);
@@ -148,6 +254,7 @@ $("deleteSelected").addEventListener("click", async () => {
   if (!confirm(`Remove ${selected.size} selected bookmark(s)?`)) return;
   await Promise.all([...selected].map((id) => chrome.bookmarks.remove(id).catch(() => {})));
   all = all.filter((b) => !selected.has(b.id));
+  markDuplicates();
   selected.clear();
   render();
 });
