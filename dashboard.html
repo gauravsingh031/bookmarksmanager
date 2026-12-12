@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bookmarks Manager</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header>
+    <h1>Bookmarks Manager</h1>
+    <input id="search" type="search" placeholder="Search title, URL or folder…" autofocus>
+    <button id="deleteSelected" disabled>Delete selected (0)</button>
+  </header>
+  <div id="summary"></div>
+  <table>
+    <thead>
+      <tr>
+        <th><input type="checkbox" id="selectAll" title="Select all"></th>
+        <th data-sort="title">Title</th>
+        <th data-sort="url">URL</th>
+        <th data-sort="folder">Folder</th>
+        <th data-sort="dateAdded">Added</th>
+        <th data-sort="lastUsed">Last used</th>
+        <th>Action</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p id="empty" hidden>No bookmarks found.</p>
+  <script src="dashboard.js"></script>
+</body>
+</html>
